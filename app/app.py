@@ -89,6 +89,7 @@ if (enviado or st.session_state.pop("enviar", False)) and pedido:
             st.caption(f"En su ficha: “{plano(juego['evidencia'])}”")
     with st.expander("Cómo lo busqué"):
         st.write(f"Búsqueda: {plano(resultado['busqueda'])}")
+        st.write(f"Requisitos: {plano(', '.join(resultado['requisitos']))}")
         st.write(f"Tags evitados: {', '.join(resultado['evitar']) or 'ninguno'}")
 
 st.caption("Datos de Steam al 6/12/2026, de Fronkon Games en Kaggle. Los precios pueden haber cambiado.")
