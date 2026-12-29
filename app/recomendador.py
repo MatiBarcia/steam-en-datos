@@ -7,10 +7,10 @@ MAXIMO = 5
 
 EXCLUSION = re.compile(r",?\s*\b(?:sin|nada de|no quiero)\b([^,.]*)", re.IGNORECASE)
 
-ENTENDER = """Read this video game request and reply ONLY with JSON, no other text:
-{"busqueda": "...", "requisitos": ["...", "..."]}
+ENTENDER = """Read this video game request and reply ONLY with one JSON object, no other text:
+{"busqueda": "...", "requisitos": ["..."]}
 "busqueda": one short English sentence describing the game. Keep the exact meaning and add nothing.
-"requisitos": the concrete things the game must have, as short English phrases, one idea each: genre, theme, activity, setting, duration, price or players. Split combined ideas into separate items. Leave out how or when the person will play, and anything not in the request.
+"requisitos": that same sentence split into short English phrases, one idea each. Together they must cover every idea in the sentence: what you do, theme, setting, difficulty, length, price, players. Do not repeat an idea, do not add ideas that are not in the request, and skip the word game. Leave out when the person will play.
 Request: """
 
 EVALUAR = """Sos un evaluador estricto de videojuegos. Usá SOLO los juegos de la lista y lo que dicen sus fichas.
@@ -23,6 +23,10 @@ Si se pide una cantidad de jugadores, sirven los juegos que permiten esa cantida
 En "motivo" explicá en una frase, en español rioplatense, cómo cumple lo pedido. No menciones nada que no se haya pedido.
 Respondé SOLO un array JSON, sin texto antes ni después, con este formato:
 [{"nombre": "nombre exacto de la ficha", "pruebas": ["texto copiado", null], "cumple": false, "motivo": "una frase"}]
+"""
+
+REVISAR = """You check evidence about video games. For each numbered pair, decide if the quoted text, by itself, directly shows the requirement. Synonyms, translations and more specific cases count. A generic word, a broader category or a related topic does NOT count.
+Reply ONLY with a JSON array of the numbers that pass, no other text.
 """
 
 BUSCAR = """
@@ -70,58 +74,73 @@ def armar_prompt(pedido, requisitos, juegos):
     return f"{EVALUAR}\nPEDIDO: {pedido}\nREQUISITOS:\n{lista}\n\nJUEGOS:\n{fichas}"
 
 
+def leer_json(texto, inicio):
+    """Lee el primer JSON de la respuesta: a veces el modelo manda dos seguidos."""
+    desde = (texto or "").find(inicio)
+    if desde < 0:
+        raise ValueError("El modelo no respondió en el formato pedido")
+    return json.JSONDecoder().raw_decode(texto[desde:])[0]
+
+
 def leer_pedido(texto, quiere):
     """Lee la búsqueda y los requisitos. Si no vino ninguno, el requisito es el pedido entero."""
-    encontrado = re.search(r"\{.*\}", texto or "", re.DOTALL)
-    if not encontrado:
-        raise ValueError("El modelo no respondió en el formato pedido")
-    datos = json.loads(encontrado.group())
+    datos = leer_json(texto, "{")
     busqueda = str(datos.get("busqueda") or quiere)
     requisitos = [str(r) for r in datos.get("requisitos") or [] if r]
     return busqueda, requisitos or [busqueda]
 
 
-def leer_respuesta(texto):
-    encontrado = re.search(r"\[.*\]", texto or "", re.DOTALL)
-    if not encontrado:
-        raise ValueError("El modelo no respondió en el formato pedido")
-    return [x for x in json.loads(encontrado.group()) if isinstance(x, dict)]
-
-
-def controlar(respuestas, juegos, cantidad):
-    """Se queda con los que existen, prueban cada requisito y no repiten saga."""
-    elegidos, sagas = [], set()
+def con_pruebas(respuestas, juegos, cantidad):
+    """Se queda con los que existen y citan algo real de su ficha para cada requisito."""
+    candidatos = []
     for r in respuestas:
-        juego = _buscar_juego(str(r.get("nombre", "")), juegos)
+        juego = _buscar_juego(str(r.get("nombre", "")), juegos) if isinstance(r, dict) else None
         if juego is None or r.get("cumple") is not True:
             continue
         citadas = r.get("pruebas") if isinstance(r.get("pruebas"), list) else []
         ficha = f"{juego['ficha']}\n{_precio(juego)}"
-        pruebas = [evidencia_real(p, ficha) for p in citadas]
-        if len(pruebas) < cantidad or not all(pruebas):
-            continue
+        pruebas = [evidencia_real(p, ficha) for p in citadas[:cantidad]]
+        if len(pruebas) == cantidad and all(pruebas):
+            candidatos.append((juego, pruebas, str(r.get("motivo") or "")))
+    return candidatos
+
+
+def revisar(candidatos, requisitos, llm):
+    """Que la cita exista no alcanza: tiene que demostrar lo que se pidió."""
+    pares = list(dict.fromkeys(par for _, pruebas, _ in candidatos for par in zip(requisitos, pruebas)))
+    if not pares:
+        return []
+    lista = "\n".join(f"{n}. Requirement: {r}. Text: {p}" for n, (r, p) in enumerate(pares, 1))
+    numeros = leer_json(llm(REVISAR + lista), "[")
+    validos = {par for n, par in enumerate(pares, 1) if n in numeros}
+    return [c for c in candidatos if all(par in validos for par in zip(requisitos, c[1]))]
+
+
+def elegir(candidatos):
+    """Hasta cinco juegos, uno por saga."""
+    elegidos, sagas = [], set()
+    for juego, pruebas, motivo in candidatos:
         saga = _saga(juego["nombre"])
         if saga in sagas:
             continue
         sagas.add(saga)
-        evidencia = ", ".join(dict.fromkeys(pruebas))
-        elegidos.append({**juego, "motivo": str(r.get("motivo") or ""), "evidencia": evidencia})
-        if len(elegidos) == MAXIMO:
-            break
-    return elegidos
+        elegidos.append({**juego, "motivo": motivo, "evidencia": ", ".join(dict.fromkeys(pruebas))})
+    return elegidos[:MAXIMO]
 
 
 def evidencia_real(evidencia, ficha):
     """Devuelve solo las partes de lo citado que están en la ficha."""
     ficha = _espacios(ficha)
-    partes = [p.strip(' "') for p in re.split(r"[,.!?]", _texto(evidencia))]
+    partes = [p.strip(' "') for p in re.split(r"[,!?]|\.(?!\d)", _texto(evidencia))]
     return ", ".join(p for p in partes if len(p) >= 3 and _espacios(p) in ficha)
 
 
 def recomendar(pedido, consultar, reglas):
     """consultar(sql, parametros) devuelve una lista de diccionarios."""
     def llm(prompt):
-        return consultar(f"SELECT ai_query('{MODELO}', :prompt) AS r", {"prompt": prompt})[0]["r"]
+        # Con temperatura 0 el modelo contesta casi siempre lo mismo
+        consulta = f"SELECT ai_query('{MODELO}', :prompt, modelParameters => named_struct('temperature', 0.0)) AS r"
+        return consultar(consulta, {"prompt": prompt})[0]["r"]
 
     quiere, no_quiere = separar(pedido)
     evitar, sin_regla = tags_a_evitar(no_quiere, reglas)
@@ -132,8 +151,8 @@ def recomendar(pedido, consultar, reglas):
     juegos = filtrar(consultar(BUSCAR, {"busqueda": busqueda}), evitar)
     elegidos = []
     if juegos:
-        respuesta = llm(armar_prompt(a_evaluar, requisitos, juegos))
-        elegidos = controlar(leer_respuesta(respuesta), juegos, len(requisitos))
+        respuestas = leer_json(llm(armar_prompt(a_evaluar, requisitos, juegos)), "[")
+        elegidos = elegir(revisar(con_pruebas(respuestas, juegos, len(requisitos)), requisitos, llm))
     return {"juegos": elegidos, "busqueda": busqueda, "requisitos": requisitos,
             "evitar": sorted(evitar), "sin_regla": sin_regla}
 
