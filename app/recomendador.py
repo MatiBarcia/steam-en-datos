@@ -18,6 +18,7 @@ Elegí los 8 más cercanos al pedido, del mejor al peor, de sagas distintas, y d
 "cumple" es true solo si la ficha respalda todos los requisitos concretos (género, tema, duración, precio, jugadores); si falta alguno, es false.
 Parecerse en el tema no alcanza. Las situaciones de uso, como charlar con amigos o jugar después del trabajo, no necesitan prueba.
 Si se pide una cantidad de jugadores, sirven los juegos que permiten esa cantidad o más.
+No agregues requisitos que el pedido no tiene.
 En "motivo" no afirmes nada que la ficha no diga.
 En "evidencia" copiá textual, en el idioma original, una frase corta o tags de la ficha que demuestren lo que se pidió.
 Respondé SOLO un array JSON, sin texto antes ni después, con este formato:
@@ -83,23 +84,24 @@ def controlar(respuestas, juegos):
         juego = _buscar_juego(str(r.get("nombre", "")), juegos)
         if juego is None or r.get("cumple") is not True:
             continue
-        if not evidencia_real(r.get("evidencia"), juego["ficha"]):
+        evidencia = evidencia_real(r.get("evidencia"), juego["ficha"])
+        if not evidencia:
             continue
         saga = _saga(juego["nombre"])
         if saga in sagas:
             continue
         sagas.add(saga)
-        elegidos.append({**juego, "motivo": str(r.get("motivo") or ""), "evidencia": _texto(r.get("evidencia"))})
+        elegidos.append({**juego, "motivo": str(r.get("motivo") or ""), "evidencia": evidencia})
         if len(elegidos) == MAXIMO:
             break
     return elegidos
 
 
 def evidencia_real(evidencia, ficha):
-    """Alcanza con que una parte de lo citado esté en la ficha."""
+    """Devuelve solo las partes de lo citado que están en la ficha."""
     ficha = _espacios(ficha)
-    partes = [_espacios(p).strip(' "') for p in re.split(r"[,.!?]", _texto(evidencia))]
-    return any(len(p) > 3 and p in ficha for p in partes)
+    partes = [p.strip(' "') for p in re.split(r"[,.!?]", _texto(evidencia))]
+    return ", ".join(p for p in partes if len(p) >= 3 and _espacios(p) in ficha)
 
 
 def recomendar(pedido, consultar, reglas):
@@ -110,8 +112,11 @@ def recomendar(pedido, consultar, reglas):
     quiere, no_quiere = separar(pedido)
     evitar, sin_regla = tags_a_evitar(no_quiere, reglas)
     busqueda = llm(TRADUCIR + quiere)
+    # Si una exclusión no tiene regla, el modelo no la ve: si no, asegura que se cumple sin saberlo
+    cubiertas = [p for p in no_quiere if p not in sin_regla]
+    a_evaluar = ", ".join([quiere] + [f"sin {p}" for p in cubiertas])
     juegos = filtrar(consultar(BUSCAR, {"busqueda": busqueda}), evitar)
-    elegidos = controlar(leer_respuesta(llm(armar_prompt(pedido, juegos))), juegos) if juegos else []
+    elegidos = controlar(leer_respuesta(llm(armar_prompt(a_evaluar, juegos))), juegos) if juegos else []
     return {"juegos": elegidos, "busqueda": busqueda, "evitar": sorted(evitar), "sin_regla": sin_regla}
 
 
