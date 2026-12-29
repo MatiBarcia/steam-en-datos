@@ -1,5 +1,7 @@
 # Steam en datos
 
+![Demo del recomendador](demo-steam-en-datos.gif)
+
 Todo el catálogo de Steam (157 mil registros) en Databricks: un tablero con estadísticas y un recomendador al que le pedís juegos con tus palabras.
 
 > "juego cooperativo sin terror" → It Takes Two, Overcooked, Portal 2
