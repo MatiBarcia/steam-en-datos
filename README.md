@@ -15,8 +15,7 @@ Todo el catálogo de Steam (157 mil registros) en Databricks: un tablero con est
 
 ## Falta
 
-- Publicar la app
 - Que cumpla mejor los pedidos con dos condiciones
-- Recolectar reseñas y jugadores nuevos con AWS
+- Sumar al tablero los jugadores por hora que junta GitHub Actions
 
 Datos: [Steam Games Dataset](https://www.kaggle.com/datasets/fronkongames/steam-games-dataset), de Fronkon Games (MIT).
